@@ -25,10 +25,24 @@ Businesses often rely on manually checking Excel reports to monitor their perfor
 - Compared the latest seven days against the previous seven days.
 - Exported results into a multi-sheet Excel report.
 
-## Project Status
-- [x] Day 1: Data ingestion, cleaning and KPI monitoring
-- [ ] Day 2: Statistical and machine learning anomaly detection
-- [ ] Day 3: AI summaries, dashboard and email alerts
+
+## Day 2 – Statistical and Machine Learning Anomaly Detection
+
+- Implemented rolling Z-score statistical anomaly detection.
+- Used the previous seven days as a rolling baseline.
+- Applied a Z-score threshold of 3 to identify unusual changes.
+- Used StandardScaler to normalize numerical features.
+- Implemented the Isolation Forest machine learning algorithm.
+- Combined statistical and ML detection results.
+- Generated explanations for detected anomalies.
+- Exported results into an Excel report.
+
+### Day 2 Results
+- Records analyzed: 90
+- Anomalies detected: 12
+- Anomaly detection methods: Rolling Z-score and Isolation Forest
+- Generated report: `reports/day2_anomaly_report.xlsx`
+
 
 ## How to Run
 ```bash
