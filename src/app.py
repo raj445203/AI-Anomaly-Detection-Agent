@@ -2,10 +2,9 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-from pathlib import Path
-
 import sqlite3
-from datetime import datetime
+
+from pathlib import Path
 
 # ==================================================
 # PAGE CONFIGURATION
@@ -18,15 +17,16 @@ st.set_page_config(
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
 REPORT_PATH = BASE_DIR / "reports" / "day2_anomaly_report.xlsx"
+INSIGHTS_PATH = BASE_DIR / "reports" / "day3_insights_report.xlsx"
+DB_PATH = BASE_DIR / "reports" / "nexus_history.db"
 
 
 # ==================================================
-# CUSTOM CSS
+# ORIGINAL DARK NAVY CSS
 # ==================================================
 
-
-# ---------------- CUSTOM CSS ----------------
 st.markdown("""
 <style>
 .stApp {
@@ -92,7 +92,6 @@ hr {
     background: #1D4ED8;
     color: white;
 }
-
 </style>
 """, unsafe_allow_html=True)
 
@@ -104,21 +103,78 @@ hr {
 @st.cache_data
 def load_data():
 
-    data = pd.read_excel(
+    df = pd.read_excel(
         REPORT_PATH,
         sheet_name="All Results"
     )
 
-    data["date"] = pd.to_datetime(data["date"])
+    df["date"] = pd.to_datetime(df["date"])
 
-    return data
+    # Load business insights
+    if INSIGHTS_PATH.exists():
+
+        insights = pd.read_excel(
+            INSIGHTS_PATH,
+            sheet_name="All Results"
+        )
+
+        insights["date"] = pd.to_datetime(
+            insights["date"]
+        )
+
+        if "business_insight" in insights.columns:
+            df = df.merge(
+                insights[["date", "business_insight"]],
+                on="date",
+                how="left"
+            )
+
+    return df
+
+
+@st.cache_data
+def load_history():
+
+    if not DB_PATH.exists():
+        return pd.DataFrame()
+
+    conn = sqlite3.connect(DB_PATH)
+
+    try:
+        history = pd.read_sql_query("""
+            SELECT
+                a.*,
+                CASE
+                    WHEN n.anomaly_id IS NOT NULL
+                    THEN 'Email Sent'
+                    ELSE 'Pending'
+                END AS notification_status
+            FROM anomaly_history a
+            LEFT JOIN notification_log n
+                ON a.id = n.anomaly_id
+            ORDER BY a.date DESC
+        """, conn)
+
+    except Exception:
+        history = pd.read_sql_query(
+            "SELECT * FROM anomaly_history ORDER BY date DESC",
+            conn
+        )
+
+        history["notification_status"] = "Unknown"
+
+    finally:
+        conn.close()
+
+    return history
 
 
 try:
     df = load_data()
+    history = load_history()
 
 except Exception as e:
-    st.error(f"Unable to load the Day 2 report: {e}")
+    st.error(f"Unable to load dashboard data: {e}")
     st.stop()
 
 
@@ -127,6 +183,11 @@ except Exception as e:
 # ==================================================
 
 boolean_columns = [
+    "revenue_anomaly",
+    "orders_anomaly",
+    "traffic_anomaly",
+    "marketing_cost_anomaly",
+    "refunds_anomaly",
     "statistical_anomaly",
     "ml_anomaly",
     "final_anomaly"
@@ -135,17 +196,11 @@ boolean_columns = [
 for col in boolean_columns:
 
     if col in df.columns:
-
         df[col] = (
             df[col]
             .astype(str)
             .str.lower()
-            .map({
-                "true": True,
-                "false": False
-            })
-            .fillna(False)
-            .astype(bool)
+            .isin(["true", "1", "yes"])
         )
 
 
@@ -175,27 +230,24 @@ if start_date > end_date:
     st.error("Start date cannot be after end date.")
     st.stop()
 
-
 filtered_df = df[
     (df["date"].dt.date >= start_date) &
     (df["date"].dt.date <= end_date)
 ].copy()
 
-
 if filtered_df.empty:
     st.warning("No data available for this date range.")
     st.stop()
 
-
 st.sidebar.divider()
 
 st.sidebar.caption(
-    "Powered by Python • Pandas • Scikit-learn"
+    "Powered by Python • Pandas • Scikit-learn • SQLite"
 )
 
 
 # ==================================================
-# DASHBOARD HEADER
+# HEADER
 # ==================================================
 
 st.markdown(
@@ -219,60 +271,29 @@ orders = filtered_df["orders"].sum()
 traffic = filtered_df["traffic"].sum()
 refunds = filtered_df["refunds"].sum()
 
-anomalies = int(
-    filtered_df["final_anomaly"].sum()
-)
+anomalies = int(filtered_df["final_anomaly"].sum())
 
-conversion = (
-    orders / traffic * 100
-    if traffic else 0
-)
-
-refund_rate = (
-    refunds / orders * 100
-    if orders else 0
-)
+conversion = orders / traffic * 100 if traffic else 0
+refund_rate = refunds / orders * 100 if orders else 0
 
 
 # ==================================================
-# KPI CARDS
+# PERFORMANCE OVERVIEW
 # ==================================================
 
 st.markdown("### Performance Overview")
 
 c1, c2, c3, c4 = st.columns(4)
 
-c1.metric(
-    "💰 Total Revenue",
-    f"₹{revenue:,.0f}"
-)
-
-c2.metric(
-    "📦 Total Orders",
-    f"{orders:,.0f}"
-)
-
-c3.metric(
-    "🎯 Conversion Rate",
-    f"{conversion:.2f}%"
-)
-
-c4.metric(
-    "🚨 Anomalies",
-    anomalies
-)
+c1.metric("💰 Total Revenue", f"₹{revenue:,.0f}")
+c2.metric("📦 Total Orders", f"{orders:,.0f}")
+c3.metric("🎯 Conversion Rate", f"{conversion:.2f}%")
+c4.metric("🚨 Anomalies", anomalies)
 
 c5, c6 = st.columns(2)
 
-c5.metric(
-    "👥 Total Traffic",
-    f"{traffic:,}"
-)
-
-c6.metric(
-    "↩️ Refund Rate",
-    f"{refund_rate:.2f}%"
-)
+c5.metric("👥 Total Traffic", f"{traffic:,}")
+c6.metric("↩️ Refund Rate", f"{refund_rate:.2f}%")
 
 st.divider()
 
@@ -287,37 +308,26 @@ fig = px.area(
     filtered_df,
     x="date",
     y="revenue",
-    template="plotly_white",
+    template="plotly_dark",
     markers=True
 )
 
 fig.update_traces(
-    line=dict(
-        color="#756448",
-        width=3
-    ),
-    fillcolor="rgba(117,100,72,0.15)"
+    line=dict(color="#38BDF8", width=3),
+    fillcolor="rgba(56,189,248,0.12)"
 )
 
 fig.update_layout(
-    paper_bgcolor="#F5F0E6",
-    plot_bgcolor="#FFFDF7",
-    font_color="#292820",
-    margin=dict(
-        l=10,
-        r=10,
-        t=25,
-        b=10
-    ),
+    paper_bgcolor="#111827",
+    plot_bgcolor="#111827",
+    font_color="#CBD5E1",
+    margin=dict(l=10, r=10, t=25, b=10),
     xaxis_title="Date",
     yaxis_title="Revenue (₹)",
     hovermode="x unified"
 )
 
-st.plotly_chart(
-    fig,
-    use_container_width=True
-)
+st.plotly_chart(fig, use_container_width=True)
 
 
 # ==================================================
@@ -325,9 +335,6 @@ st.plotly_chart(
 # ==================================================
 
 left, right = st.columns(2)
-
-
-# ORDERS TREND
 
 with left:
 
@@ -337,34 +344,23 @@ with left:
         filtered_df,
         x="date",
         y="orders",
-        template="plotly_white"
+        template="plotly_dark"
     )
 
     fig_orders.update_traces(
-        marker_color="#647B57"
+        marker_color="#2DD4BF"
     )
 
     fig_orders.update_layout(
-        paper_bgcolor="#F5F0E6",
-        plot_bgcolor="#FFFDF7",
-        font_color="#292820",
-        margin=dict(
-            l=10,
-            r=10,
-            t=20,
-            b=10
-        ),
+        paper_bgcolor="#111827",
+        plot_bgcolor="#111827",
+        font_color="#CBD5E1",
         xaxis_title="Date",
         yaxis_title="Orders"
     )
 
-    st.plotly_chart(
-        fig_orders,
-        use_container_width=True
-    )
+    st.plotly_chart(fig_orders, use_container_width=True)
 
-
-# REFUND MONITORING
 
 with right:
 
@@ -374,35 +370,23 @@ with right:
         filtered_df,
         x="date",
         y="refunds",
-        template="plotly_white",
+        template="plotly_dark",
         markers=True
     )
 
     fig_refunds.update_traces(
-        line=dict(
-            color="#B77946",
-            width=3
-        )
+        line=dict(color="#F59E0B", width=3)
     )
 
     fig_refunds.update_layout(
-        paper_bgcolor="#F5F0E6",
-        plot_bgcolor="#FFFDF7",
-        font_color="#292820",
-        margin=dict(
-            l=10,
-            r=10,
-            t=20,
-            b=10
-        ),
+        paper_bgcolor="#111827",
+        plot_bgcolor="#111827",
+        font_color="#CBD5E1",
         xaxis_title="Date",
         yaxis_title="Refunds"
     )
 
-    st.plotly_chart(
-        fig_refunds,
-        use_container_width=True
-    )
+    st.plotly_chart(fig_refunds, use_container_width=True)
 
 
 st.divider()
@@ -417,7 +401,6 @@ st.markdown("## 🚨 Anomaly Intelligence Center")
 anomaly_df = filtered_df[
     filtered_df["final_anomaly"]
 ].copy()
-
 
 if not anomaly_df.empty:
 
@@ -441,22 +424,52 @@ if not anomaly_df.empty:
         hide_index=True
     )
 
-    csv = anomaly_df[display_cols].to_csv(
-        index=False
-    )
-
     st.download_button(
         "⬇ Download Anomaly Report",
-        data=csv,
+        data=anomaly_df[display_cols].to_csv(index=False),
         file_name="nexus_anomaly_report.csv",
         mime="text/csv"
     )
 
 else:
 
-    st.success(
-        "No anomalies detected in this period."
-    )
+    st.success("No anomalies detected in this period.")
+
+
+# ==================================================
+# AI BUSINESS INSIGHTS
+# ==================================================
+
+st.divider()
+
+st.markdown("## 🧠 AI Business Insights")
+
+if not anomaly_df.empty:
+
+    for _, row in anomaly_df.iterrows():
+
+        with st.expander(
+            f"🚨 {row['date'].strftime('%d %b %Y')} | "
+            f"Revenue: ₹{row['revenue']:,.0f}"
+        ):
+
+            st.markdown("**Detection Reason**")
+            st.write(row["anomaly_reason"])
+
+            st.markdown("**Business Explanation**")
+
+            insight = row.get(
+                "business_insight",
+                "Business explanation unavailable."
+            )
+
+            if pd.isna(insight):
+                insight = "Business explanation unavailable."
+
+            st.info(insight)
+
+else:
+    st.info("No business insights available for this date range.")
 
 
 # ==================================================
@@ -465,7 +478,7 @@ else:
 
 st.divider()
 
-st.markdown("### 🧠 Detection Method Summary")
+st.markdown("### Detection Method Summary")
 
 a, b, c = st.columns(3)
 
@@ -486,14 +499,61 @@ c.metric(
 
 
 # ==================================================
-# ALL RECORDS
+# SQLITE ANOMALY HISTORY
+# ==================================================
+
+st.divider()
+
+st.markdown("## 🗄️ Anomaly History Database")
+
+if not history.empty:
+
+    total_history = len(history)
+
+    sent_count = (
+        history["notification_status"] == "Email Sent"
+    ).sum()
+
+    pending_count = (
+        history["notification_status"] == "Pending"
+    ).sum()
+
+    h1, h2, h3 = st.columns(3)
+
+    h1.metric("Stored Anomalies", total_history)
+    h2.metric("Emails Sent", int(sent_count))
+    h3.metric("Pending Notifications", int(pending_count))
+
+    st.markdown("### Historical Records")
+
+    st.dataframe(
+        history,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.download_button(
+        "⬇ Download Historical Records",
+        data=history.to_csv(index=False),
+        file_name="nexus_anomaly_history.csv",
+        mime="text/csv"
+    )
+
+else:
+
+    st.info("No anomaly history found in the database yet.")
+
+
+# ==================================================
+# ALL SALES RECORDS
 # ==================================================
 
 with st.expander("View all sales records"):
 
     st.dataframe(
         filtered_df,
-        use_container_width=True
+        use_container_width=True,
+        hide_index=True
     )
 
 
@@ -501,7 +561,9 @@ with st.expander("View all sales records"):
 # FOOTER
 # ==================================================
 
+st.divider()
+
 st.caption(
     "NEXUS AI Business Monitor | Portfolio Project | "
-    "Built with Python, Streamlit, Pandas and Scikit-learn"
+    "Python • Pandas • Scikit-learn • Streamlit • SQLite"
 )
